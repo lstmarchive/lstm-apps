@@ -6,9 +6,27 @@
   var NAME = document.title;
   var CACHE = 'lstm-app-v1', CKEY = './__cached_' + APP + '.json', CFG = 'lstmShell.cfg';
   var CHECK_EVERY_MS = 10 * 60 * 1000;
+  /* Version busting (30 Nov): GitHub Pages and iOS home-screen apps cache this page and shell.js for a while.
+     On every open/return, ../version.json (never cached) is checked; if a newer shell is published the page reloads
+     itself once under a new ?v= URL, so new code reaches the phone without Luca deleting the app. Bump SHELL_V and
+     version.json together on every shell change. */
+  var SHELL_V = '2026-11-30a';
+  function checkShellVersion() {
+    if (!window.fetch) return;
+    fetch('../version.json?t=' + Date.now(), {cache: 'no-store'}).then(function (r) { return r.ok ? r.json() : null; }).then(function (v) {
+      if (!v || !v.shell || v.shell === SHELL_V) return;
+      var tried = ''; try { tried = sessionStorage.getItem('lstmShell.vtry') || ''; } catch (e) {}
+      if (tried === v.shell) return;                       // already reloaded for this version once: don't loop
+      try { sessionStorage.setItem('lstmShell.vtry', v.shell); } catch (e) {}
+      location.replace(location.pathname + '?v=' + encodeURIComponent(v.shell) + location.hash);
+    }).catch(function () {});
+  }
   var frame = document.getElementById('app'), splash = document.getElementById('splash'),
       msg = document.getElementById('msg'), toast = document.getElementById('toast');
-  var current = null, lastCheck = 0, blobUrl = null;
+  var current = null, lastCheck = 0, blobUrl = null, openedAt = Date.now();
+  /* 30 Nov: newer copies found in the first 20s after opening/returning are shown straight away (no tap needed);
+     later ones still use the toast so the screen never swaps while Luca is reading it. */
+  function fresh() { return Date.now() - openedAt < 20000; }
 
   function cfg() {
     var h = new URLSearchParams((location.hash || '').replace(/^#/, ''));
@@ -148,11 +166,13 @@
     return getJSON(api(c, true), 15000).then(function (m) {
       if (current && m.updated <= current.updated) return;
       return fetchFull(c).then(function (j) {
+        if (fresh()) { render(j); showToast('Updated to the latest figures', null, 2500); return; }
         showToast('New figures ready, tap to update', function () { render(j); });
       });
     }).catch(function () { if (!quiet) showToast('Offline, showing the last saved copy', null, 3500); });
   }
 
+  checkShellVersion();
   var c = cfg();
   if (!c) { say('Open ' + NAME + ' once from the link in your phone links file, then use Share > Add to Home Screen.'); return; }
   var live = hubLive(c);
@@ -161,7 +181,7 @@
       // wait up to 3s for the hub's live numbers so the first screen is current; otherwise show it and offer them
       within(live, 3000).then(function (v) {
         render(cached, true); checkForUpdate(c, false);
-        if (v === 'late') live.then(function (ok) { if (ok) showToast('Live numbers ready, tap to show', function () { render(current); }); });
+        if (v === 'late') live.then(function (ok) { if (!ok) return; if (fresh()) { render(current); return; } showToast('Live numbers ready, tap to show', function () { render(current); }); });
       });
       return;
     }
@@ -174,9 +194,11 @@
     });
   });
   document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') checkShellVersion();
     if (document.visibilityState === 'visible' && Date.now() - lastCheck > CHECK_EVERY_MS) {
+      openedAt = Date.now();
       checkForUpdate(c, true);
-      hubLive(c).then(function (ok) { if (ok) showToast('Live numbers ready, tap to show', function () { render(current); }); });
+      hubLive(c).then(function (ok) { if (!ok) return; if (fresh()) { render(current); return; } showToast('Live numbers ready, tap to show', function () { render(current); }); });
     }
   });
 })();
