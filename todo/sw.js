@@ -1,6 +1,6 @@
 /* Offline shell for The To Do. Network-first so a published update arrives
    on the next open, with the installed copy used when there is no network. */
-var VERSION = '2026-12-02c';
+var VERSION = '2026-12-02d';
 var CACHE = 'the-todo-' + VERSION;
 var ASSETS = [
   './',
@@ -10,6 +10,7 @@ var ASSETS = [
   './js/store.js',
   './js/app.js',
   './manifest.webmanifest',
+  './icons/favicon-32.png',
   './icons/icon-180.png',
   './icons/icon-192.png',
   './icons/icon-512.png',

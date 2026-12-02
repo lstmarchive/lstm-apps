@@ -284,8 +284,9 @@
     var right = opts.plus
       ? '<button type="button" class="icon-btn" data-act="add" aria-label="Add">' + SVG.plus + '</button>'
       : '<span class="top-side"></span>';
-    return '<div class="topbar">' + left + '<div class="inline-title">' + esc(opts.title) + '</div>' + right + '</div>' +
-      '<h1 class="large-title">' + (opts.dot ? '<i class="color-dot" style="background:' + opts.dot + '"></i>' : '') +
+    var mark = '<img class="brand-mark" src="icons/icon-192.png" alt="to-doloo">';
+    return '<div class="topbar">' + left + '<div class="inline-title">' + mark + '<span>' + esc(opts.title) + '</span></div>' + right + '</div>' +
+      '<h1 class="large-title">' + mark + (opts.dot ? '<i class="color-dot" style="background:' + opts.dot + '"></i>' : '') +
       '<span>' + esc(opts.title) + '</span></h1>' +
       (opts.sub ? '<p class="subtitle">' + esc(opts.sub) + '</p>' : '');
   }
