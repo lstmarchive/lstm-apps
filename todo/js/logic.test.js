@@ -161,4 +161,62 @@ assert.ok(todayOnly.totalSeconds < week.totalSeconds);
 const all = L.stats(st, 'all', '2026-12-02', now);
 assert.ok(all.totalSeconds >= week.totalSeconds - 1);
 
+const link = 'https://script.google.com/macros/s/DEPLOYMENT_ID/exec#examplekey12';
+assert.deepStrictEqual(L.parseSyncLink(link), {
+  url: 'https://script.google.com/macros/s/DEPLOYMENT_ID/exec',
+  key: 'examplekey12'
+});
+assert.deepStrictEqual(
+  L.parseSyncLink('https://script.google.com/macros/s/DEPLOYMENT_ID/exec?key=examplekey12'),
+  { url: 'https://script.google.com/macros/s/DEPLOYMENT_ID/exec', key: 'examplekey12' }
+);
+assert.deepStrictEqual(
+  L.parseSyncLink(encodeURIComponent(link)),
+  { url: 'https://script.google.com/macros/s/DEPLOYMENT_ID/exec', key: 'examplekey12' }
+);
+assert.strictEqual(L.parseSyncLink('https://script.google.com/macros/s/DEPLOYMENT_ID/exec#short'), null);
+assert.strictEqual(L.parseSyncLink('https://example.com/exec#examplekey12'), null);
+
+assert.strictEqual(L.listKind('Today'), 'daily');
+assert.strictEqual(L.listKind('Longer tasks'), 'longer');
+assert.strictEqual(L.listKind('weekly'), null);
+
+const syncBase = L.defaultState();
+syncBase.tasks.push({
+  id: 'local-1', tabId: 'work-1', kind: 'daily', title: 'Keep my wording', listDay: '2026-12-04',
+  completed: false, dropped: false, order: 3, notes: 'edited on the phone'
+});
+const merged = L.mergeRemoteAdds(syncBase, [
+  { id: 'remote-old', tab: 'oak garms', list: 'today', title: 'Older add', createdAt: '2026-12-04T09:00:00Z' },
+  { id: 'remote-new', tab: 'work-2', list: 'Longer tasks', title: 'Skill drill', notes: 'from the assistant', createdAt: '2026-12-04T10:00:00Z' },
+  { id: 'local-1', tab: 'Oak Garms', list: 'today', title: 'Overwrite me', createdAt: '2026-12-04T11:00:00Z' },
+  { id: 'remote-old', tab: 'Oak Garms', list: 'today', title: 'Older add again', createdAt: '2026-12-04T09:00:00Z' },
+  { id: 'no-tab', tab: 'Not a list', list: 'today', title: 'Nowhere', createdAt: '2026-12-04T12:00:00Z' }
+], '2026-12-04');
+assert.strictEqual(merged.added, 2);
+assert.strictEqual(merged.skipped, 1);
+assert.strictEqual(merged.state.tasks.length, 3);
+const local = merged.state.tasks.filter(function (t) { return t.id === 'local-1'; })[0];
+assert.strictEqual(local.title, 'Keep my wording');
+assert.strictEqual(local.notes, 'edited on the phone');
+const older = merged.state.tasks.filter(function (t) { return t.id === 'remote-old'; })[0];
+const newer = merged.state.tasks.filter(function (t) { return t.id === 'remote-new'; })[0];
+assert.strictEqual(older.tabId, 'work-1');
+assert.strictEqual(older.kind, 'daily');
+assert.strictEqual(older.listDay, '2026-12-04');
+assert.strictEqual(newer.tabId, 'work-2');
+assert.strictEqual(newer.kind, 'longer');
+assert.strictEqual(newer.listDay, null);
+assert.strictEqual(newer.notes, 'from the assistant');
+assert.ok(newer.order < older.order, 'newer remote add sorts first');
+assert.ok(newer.order < local.order);
+const mergedAgain = L.mergeRemoteAdds(merged.state, [
+  { id: 'remote-new', tab: 'AI Skills', list: 'longer', title: 'Skill drill' }
+], '2026-12-04');
+assert.strictEqual(mergedAgain.added, 0);
+assert.strictEqual(mergedAgain.state.tasks.length, 3);
+assert.strictEqual(L.isPristine(L.defaultState()), true);
+assert.strictEqual(L.isPristine(syncBase), false);
+assert.strictEqual(L.isPristine(merged.state), false);
+
 console.log('logic.test.js: all assertions passed');

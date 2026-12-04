@@ -528,6 +528,144 @@
     return { minutes: null, source: 'none' };
   }
 
+  function parseSyncLink(input) {
+    if (input == null) return null;
+    var raw = String(input).trim();
+    if (!raw) return null;
+    raw = unwrapSyncText(raw);
+    if (!raw) return null;
+    var url = raw;
+    var key = '';
+    var hashAt = raw.indexOf('#');
+    if (hashAt >= 0) {
+      url = raw.slice(0, hashAt);
+      var frag = raw.slice(hashAt + 1);
+      if (frag.indexOf('key=') === 0) key = safeDecode(frag.slice(4));
+      else key = frag;
+    }
+    var qAt = url.indexOf('?');
+    if (qAt >= 0) {
+      var qs = url.slice(qAt + 1);
+      url = url.slice(0, qAt);
+      qs.split('&').forEach(function (part) {
+        var eq = part.indexOf('=');
+        if (eq < 0) return;
+        var name = safeDecode(part.slice(0, eq));
+        if (name === 'key' && !key) key = safeDecode(part.slice(eq + 1));
+      });
+    }
+    url = url.replace(/\/+$/, '');
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url)) return null;
+    key = String(key || '').trim();
+    if (!/^[A-Za-z0-9_-]{8,200}$/.test(key)) return null;
+    return { url: url, key: key };
+  }
+
+  function unwrapSyncText(raw) {
+    var text = String(raw || '').trim();
+    if (text.indexOf('sync=') === 0) text = text.slice(5).trim();
+    var decoded = safeDecode(text);
+    if (decoded && decoded !== text && /^https:\/\//i.test(decoded)) text = decoded.trim();
+    var pipe = text.split('|');
+    if (pipe.length === 2 && /^https:\/\//i.test(pipe[0].trim())) return pipe[0].trim() + '#' + pipe[1].trim();
+    var lines = text.split(/\r?\n/).map(function (line) { return line.trim(); }).filter(Boolean);
+    if (lines.length >= 2 && /^https:\/\//i.test(lines[0]) && lines[1].indexOf('http') !== 0) {
+      var keyLine = lines[1].indexOf('=') >= 0 ? lines[1].split('=').slice(1).join('=').trim() : lines[1];
+      return lines[0] + '#' + keyLine;
+    }
+    return text;
+  }
+
+  function safeDecode(s) {
+    try { return decodeURIComponent(String(s || '').replace(/\+/g, ' ')); }
+    catch (e) { return String(s || ''); }
+  }
+
+  function listKind(value) {
+    var s = String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (s === 'longer' || s === 'long' || s === 'longer task' || s === 'longer tasks') return 'longer';
+    if (s === 'today' || s === 'daily' || s === 'day' || s === 'today list') return 'daily';
+    return null;
+  }
+
+  function resolveTab(state, nameOrId) {
+    var tabs = (state && state.settings && state.settings.tabs) || [];
+    var raw = String(nameOrId || '').trim();
+    if (!raw) return null;
+    var q = raw.toLowerCase();
+    for (var i = 0; i < tabs.length; i++) {
+      if (tabs[i].id === raw) return tabs[i];
+      if (String(tabs[i].name || '').trim().toLowerCase() === q) return tabs[i];
+    }
+    return null;
+  }
+
+  function isPristine(state) {
+    if (!state || !state.settings) return false;
+    if ((state.tasks || []).length || (state.goals || []).length || (state.ideas || []).length || (state.logs || []).length) return false;
+    var fresh = defaultState();
+    var sections = state.sections || [];
+    if (sections.length !== 1) return false;
+    if (sections[0].id !== fresh.sections[0].id || sections[0].name !== fresh.sections[0].name) return false;
+    var tabs = state.settings.tabs || [];
+    if (tabs.length !== 3) return false;
+    for (var i = 0; i < 3; i++) {
+      if (!tabs[i] || tabs[i].id !== fresh.settings.tabs[i].id || tabs[i].name !== fresh.settings.tabs[i].name) return false;
+    }
+    return true;
+  }
+
+  function mergeRemoteAdds(state, adds, todayYmd) {
+    var next = clone(state || defaultState());
+    next.tasks = Array.isArray(next.tasks) ? next.tasks.slice() : [];
+    var seen = {};
+    var min = 0;
+    next.tasks.forEach(function (t) {
+      if (t && t.id) seen[t.id] = true;
+      if (t && typeof t.order === 'number' && t.order < min) min = t.order;
+    });
+    var added = 0;
+    var skipped = 0;
+    var list = (adds || []).filter(function (a) { return a && a.id && String(a.title || '').trim(); });
+    list.sort(function (a, b) { return String(a.createdAt || '').localeCompare(String(b.createdAt || '')); });
+    list.forEach(function (a) {
+      var id = String(a.id);
+      if (seen[id]) return;
+      var tab = resolveTab(next, a.tab || a.tabName || a.tabId);
+      var kind = listKind(a.list || a.kind);
+      if (!tab || !kind) { skipped++; return; }
+      min -= 1;
+      seen[id] = true;
+      added++;
+      next.tasks.push({
+        id: id,
+        tabId: tab.id,
+        kind: kind,
+        title: String(a.title).trim().slice(0, 300),
+        notes: String(a.notes || '').slice(0, 5000),
+        listDay: kind === 'daily' ? todayYmd : null,
+        due: null,
+        dueTime: null,
+        priority: null,
+        url: '',
+        subtasks: [],
+        flagged: false,
+        estimateMin: null,
+        calendar: false,
+        rolledOver: false,
+        completed: false,
+        completedAt: null,
+        dropped: false,
+        droppedAt: null,
+        order: min,
+        createdAt: a.createdAt || new Date().toISOString(),
+        fromIdea: null,
+        completionLogId: null
+      });
+    });
+    return { state: next, added: added, skipped: skipped };
+  }
+
   function openEstimateMinutes(state, tabId, today) {
     var n = 0;
     (state.tasks || []).forEach(function (t) {
@@ -643,6 +781,11 @@
     stats: stats,
     pieSlices: pieSlices,
     completionPrefill: completionPrefill,
+    parseSyncLink: parseSyncLink,
+    listKind: listKind,
+    resolveTab: resolveTab,
+    isPristine: isPristine,
+    mergeRemoteAdds: mergeRemoteAdds,
     openEstimateMinutes: openEstimateMinutes,
     pieSVG: pieSVG,
     barsSVG: barsSVG,
