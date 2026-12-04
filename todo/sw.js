@@ -1,6 +1,6 @@
 /* Offline shell for The To Do. Network-first so a published update arrives
    on the next open, with the installed copy used when there is no network. */
-var VERSION = '2026-12-02d';
+var VERSION = '2026-12-04a';
 var CACHE = 'the-todo-' + VERSION;
 var ASSETS = [
   './',

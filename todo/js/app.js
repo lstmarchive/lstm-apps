@@ -102,7 +102,11 @@
     return '<button type="button" class="check' + (on ? ' on' : '') + '" style="--c:' + validColor(color) + '" data-act="' + act + '"' +
       (id ? ' data-id="' + esc(id) + '"' : '') + ' aria-label="' + (on ? 'Completed' : 'Mark complete') + '" aria-pressed="' + (on ? 'true' : 'false') + '"><i>' + SVG.check + '</i></button>';
   }
-  function persist() { return TodoStore.save(state); }
+  function persist() {
+    var saved = TodoStore.save(state);
+    schedulePush();
+    return saved;
+  }
 
   function numOrNull(v) {
     var n = Number(v);
@@ -691,13 +695,26 @@
       '<button type="button" class="switch' + (state.settings.rollover ? ' on' : '') + '" data-act="rollover" role="switch" aria-checked="' + (state.settings.rollover ? 'true' : 'false') + '" aria-label="Roll unfinished tasks over"><i></i></button></div></div>' +
       '<p class="hint">On by default. At midnight in London, anything still open is marked Rolled over and stays on Today. Turn this off and those tasks move to Done as not finished instead. The change applies the next time a London day begins.</p>' +
       '<p class="block-h">Work lists</p>' + lists +
-      '<p class="hint">These three names are yours. They stay on this phone.</p>' +
+      '<p class="hint">These three names are yours. A remote add matches a tab by this name, or by its id.</p>' +
+      syncSection() +
       '<p class="block-h">Backup</p><div class="inset">' +
       '<button type="button" class="cell" data-act="export"><span>Export JSON</span></button>' +
       '<button type="button" class="cell" data-act="import"><span>Import JSON</span></button>' +
       '<input id="import-file" type="file" accept="application/json,.json" hidden>' +
       '<button type="button" class="cell danger" data-act="reset"><span>Erase everything on this device</span></button></div>' +
-      '<p class="foot">' + esc(install) + ' Nothing here is uploaded. There is no account. Days, streaks and the midnight rollover use Europe/London.</p></div>';
+      '<p class="foot">' + esc(install) + ' With sync off, nothing leaves this phone. Days, streaks and the midnight rollover use Europe/London.</p></div>';
+  }
+
+  function syncSection() {
+    var on = !!loadSyncConfig();
+    return '<p class="block-h">Sync</p><div class="inset">' +
+      '<textarea id="sync-link" class="sync-link" rows="3" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Sync link" placeholder="' +
+      (on ? 'Link saved on this phone. Paste a new one to replace it.' : 'https://script.google.com/macros/s/…/exec#key') + '"></textarea>' +
+      '<button type="button" class="cell" data-act="save-sync"><span>Save link</span></button>' +
+      '<button type="button" class="cell" data-act="sync-now"><span>Sync now</span></button>' +
+      (on ? '<button type="button" class="cell danger" data-act="sync-off"><span>Turn sync off</span></button>' : '') +
+      '</div><p class="hint" id="sync-status">' + esc(syncStatusText()) + '</p>' +
+      '<p class="hint">Paste one link: the web app URL with the key after #. It stays on this phone. New tasks from your assistant show up when the app opens, when you come back to it, and about every minute while it is open. Sync off keeps everything on this phone, as before.</p>';
   }
 
   function viewHTML() {
@@ -1394,6 +1411,24 @@
       el.setAttribute('aria-checked', state.settings.rollover ? 'true' : 'false');
       persist();
     },
+    'save-sync': function () {
+      var input = document.getElementById('sync-link');
+      var parsed = TodoLogic.parseSyncLink(input ? input.value : '');
+      if (!parsed) { toast('That link needs the web app URL and the key'); return; }
+      saveSyncConfig(parsed);
+      if (input) input.value = '';
+      syncError = '';
+      render();
+      toast('Sync link saved on this phone');
+      syncNow(true);
+    },
+    'sync-now': function () { syncNow(true); },
+    'sync-off': function () {
+      clearSyncConfig();
+      syncError = '';
+      render();
+      toast('Sync is off');
+    },
     export: function () {
       var blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
       var a = document.createElement('a');
@@ -1435,7 +1470,9 @@
       reader.readAsText(file);
     },
     reset: function () {
-      confirmSheet('Erase all tasks, goals, ideas and logged time on this device?', 'Erase', function () {
+      confirmSheet(loadSyncConfig()
+        ? 'Erase everything on this phone, and replace the synced backup with that empty copy?'
+        : 'Erase all tasks, goals, ideas and logged time on this device?', 'Erase', function () {
         var theme = state.settings.theme;
         state = TodoLogic.defaultState();
         state.settings.theme = theme;
@@ -1847,6 +1884,182 @@
     }
   }
 
+  var SYNC_LS = 'the-todo-sync';
+  var SYNC_AT = 'the-todo-sync-at';
+  var syncError = '';
+  var syncing = false;
+  var pushTimer = 0;
+
+  function loadSyncConfig() {
+    try {
+      var raw = localStorage.getItem(SYNC_LS);
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      if (!parsed || !parsed.url || !parsed.key) return null;
+      if (!TodoLogic.parseSyncLink(parsed.url + '#' + parsed.key)) return null;
+      return { url: parsed.url, key: parsed.key };
+    } catch (e) { return null; }
+  }
+  function saveSyncConfig(cfg) {
+    try { localStorage.setItem(SYNC_LS, JSON.stringify({ url: cfg.url, key: cfg.key })); }
+    catch (e) {}
+  }
+  function clearSyncConfig() {
+    try { localStorage.removeItem(SYNC_LS); } catch (e) {}
+    clearTimeout(pushTimer);
+  }
+  function syncStamp() {
+    try { return localStorage.getItem(SYNC_AT) || ''; } catch (e) { return ''; }
+  }
+  function saveSyncStamp() {
+    try { localStorage.setItem(SYNC_AT, new Date().toISOString()); } catch (e) {}
+  }
+  function syncStatusText() {
+    var cfg = loadSyncConfig();
+    if (!cfg) return 'Off. The app stays on this phone only.';
+    if (syncError) return 'On, but the last sync failed: ' + syncError;
+    var at = syncStamp();
+    if (!at) return 'On. Waiting for the first sync.';
+    var when = '';
+    try {
+      when = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Europe/London', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'
+      }).format(new Date(at));
+    } catch (e) { when = at; }
+    return 'On. Last synced ' + when + ' (London).';
+  }
+  function paintSyncStatus(override) {
+    var el = document.getElementById('sync-status');
+    if (el) el.textContent = override || syncStatusText();
+  }
+  function consumeSyncHash() {
+    var hash = location.hash ? location.hash.slice(1) : '';
+    if (!hash) return;
+    var parsed = TodoLogic.parseSyncLink(hash);
+    if (!parsed) return;
+    saveSyncConfig(parsed);
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+  }
+  function safeSyncError(message) {
+    var text = String(message || 'Sync failed');
+    var cfg = loadSyncConfig();
+    if (!text || (cfg && cfg.key && text.indexOf(cfg.key) >= 0) || /https?:\/\//i.test(text)) return 'Sync failed';
+    return text.slice(0, 180);
+  }
+  function parseSyncResponse(text) {
+    var data;
+    try { data = JSON.parse(text); } catch (e) { data = null; }
+    if (!data || data.ok !== true) {
+      throw new Error(safeSyncError(data && data.error ? data.error : 'Sync was rejected'));
+    }
+    return data;
+  }
+  function gasGet(cfg, params) {
+    var url = new URL(cfg.url);
+    url.searchParams.set('key', cfg.key);
+    Object.keys(params || {}).forEach(function (name) { url.searchParams.set(name, params[name]); });
+    return fetch(url.toString(), { method: 'GET', redirect: 'follow', cache: 'no-store' }).then(function (res) {
+      return res.text().then(function (body) {
+        var parsed = parseSyncResponse(body);
+        parsed._finalUrl = res.url || '';
+        return parsed;
+      });
+    });
+  }
+  function gasPost(cfg, payload) {
+    var text = JSON.stringify(Object.assign({ key: cfg.key }, payload));
+    return fetch(cfg.url, {
+      method: 'POST',
+      redirect: 'follow',
+      cache: 'no-store',
+      body: text,
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' }
+    }).then(function (res) {
+      return res.text().then(function (body) {
+        var parsed = null;
+        try { parsed = JSON.parse(body); } catch (e) { parsed = null; }
+        if (parsed && parsed.ok === true) return parsed;
+        var empty = !parsed || parsed.error === 'empty body';
+        var next = res.url && res.url.indexOf('script.googleusercontent.com') >= 0 ? res.url : '';
+        if (!empty || !next) return parseSyncResponse(body);
+        return fetch(next, {
+          method: 'POST',
+          cache: 'no-store',
+          body: text,
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' }
+        }).then(function (res2) { return res2.text(); }).then(parseSyncResponse);
+      });
+    });
+  }
+  function schedulePush() {
+    if (!loadSyncConfig()) return;
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(function () {
+      if (syncing) { schedulePush(); return; }
+      pushState().then(function () {
+        syncError = '';
+        saveSyncStamp();
+        paintSyncStatus();
+      }).catch(function (err) {
+        syncError = safeSyncError(err && err.message);
+        paintSyncStatus();
+      });
+    }, 4000);
+  }
+  function flushPush() {
+    if (!loadSyncConfig() || syncing) return;
+    clearTimeout(pushTimer);
+    pushState().catch(function (err) {
+      syncError = safeSyncError(err && err.message);
+      paintSyncStatus();
+    });
+  }
+  function pushState(cfg) {
+    cfg = cfg || loadSyncConfig();
+    if (!cfg) return Promise.resolve();
+    clearTimeout(pushTimer);
+    return gasPost(cfg, { action: 'push', state: state });
+  }
+  function syncNow(manual) {
+    var cfg = loadSyncConfig();
+    if (!cfg) {
+      if (manual) toast('Add a sync link first');
+      return Promise.resolve();
+    }
+    if (syncing) return Promise.resolve();
+    syncing = true;
+    paintSyncStatus('Syncing…');
+    return gasGet(cfg, { action: 'pull' }).then(function (remote) {
+      var changed = false;
+      var restored = false;
+      if (TodoLogic.isPristine(state) && remote.snapshot && typeof remote.snapshot === 'object') {
+        state = migrate(remote.snapshot);
+        state = TodoLogic.applyRollover(state, today());
+        if (state.timer && !taskById(state.timer.taskId)) state.timer = null;
+        changed = true;
+        restored = true;
+      }
+      var merged = TodoLogic.mergeRemoteAdds(state, remote.adds || [], today());
+      state = merged.state;
+      if (merged.added) changed = true;
+      if (changed) {
+        TodoStore.save(state);
+        render();
+        if (merged.added) toast(merged.added === 1 ? '1 task added' : merged.added + ' tasks added');
+        else if (restored && manual) toast('Restored from the synced backup');
+      }
+      return pushState(cfg);
+    }).then(function () {
+      syncError = '';
+      saveSyncStamp();
+      paintSyncStatus();
+    }).catch(function (err) {
+      syncError = safeSyncError(err && err.message);
+      paintSyncStatus();
+      if (manual) toast(syncError);
+    }).then(function () { syncing = false; });
+  }
+
   function bind() {
     var screen = document.getElementById('screen');
     screen.addEventListener('scroll', function () { screen.classList.toggle('compact', screen.scrollTop > 36); }, { passive: true });
@@ -1918,7 +2131,10 @@
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') closeOverlay();
     });
-    document.addEventListener('visibilitychange', function () { if (!document.hidden) tick(); });
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) flushPush();
+      else { tick(); syncNow(false); }
+    });
   }
 
   function boot() {
@@ -1930,9 +2146,12 @@
       if (!tabById(state.settings.lastTab)) state.settings.lastTab = state.settings.tabs[0].id;
       route = { view: 'work', tabId: state.settings.lastTab };
       applyTheme(state.settings.theme);
+      consumeSyncHash();
       persist();
       render();
       setInterval(tick, 1000);
+      setInterval(function () { if (!document.hidden) syncNow(false); }, 45000);
+      syncNow(false);
     }).catch(function (err) {
       state = TodoLogic.applyRollover(TodoLogic.defaultState(), today());
       render();
